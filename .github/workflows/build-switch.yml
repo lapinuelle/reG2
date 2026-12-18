@@ -1,0 +1,72 @@
+name: Build reG2 Nintendo Switch NRO
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out this private build configuration
+        uses: actions/checkout@v4
+
+      - name: Build with devkitPro in a cloud container
+        shell: bash
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            devkitpro/devkita64:latest \
+            bash -lc '
+              set -euo pipefail
+              export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
+              export PATH="$DEVKITPRO/tools/bin:$PATH"
+
+              rm -rf upstream SDL3 build-sdl sdl-prefix build
+
+              # Pinned upstream source: build the original reG2 project, not the uploaded ZIP.
+              git clone --filter=blob:none https://github.com/reG2-project/reG2.git upstream
+              git -C upstream submodule update --init --recursive --depth 1
+
+              # SDL3 Switch backend with EGL/OpenGL ES support.
+              git clone --depth 1 --branch switch-sdl3-deko3d https://github.com/nx-mod/sdl3-nx.git SDL3
+              git -C SDL3 submodule update --init --recursive --depth 1
+
+              # Remove modern multiplayer and apply the two requested gameplay cheats.
+              python3 switch/patch.py upstream
+
+              cmake -S SDL3 -B build-sdl \
+                -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX="$PWD/sdl-prefix" \
+                -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+                -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL=ON \
+                -DSDL_OPENGL=OFF -DSDL_OPENGLES=ON \
+                -DSDL_GPU=OFF -DSDL_VULKAN=OFF -DSDL_HIDAPI=OFF \
+                -DSDL_AUDIO=ON -DSDL_JOYSTICK=ON -DSDL_HAPTIC=ON
+              cmake --build build-sdl --parallel "$(nproc)"
+              cmake --install build-sdl
+
+              cmake -S upstream/port -B build \
+                -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_PREFIX_PATH="$PWD/sdl-prefix" \
+                -DGTA2_GAME=ON \
+                -DGTA2_NET_PLAY=OFF \
+                -DGTA2_UPDATE_CHECK=OFF
+              cmake --build build --parallel "$(nproc)" -- -k
+              test -s build/reG2.nro
+              sha256sum build/reG2.nro
+            '
+
+      - name: Upload the Nintendo Switch homebrew
+        uses: actions/upload-artifact@v4
+        with:
+          name: reG2-switch-nro
+          path: build/reG2.nro
+          if-no-files-found: error
+          retention-days: 30
